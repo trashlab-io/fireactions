@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,11 @@ type fakeWorkflowRunsAPI struct {
 	jobs        map[int64][]*githubv63.WorkflowJob
 	runListCall map[string]int
 	jobListCall map[int64]int
+	// orgRunners is the organization runner list; orgRunnersErr fails that call.
+	orgRunners    []*githubv63.Runner
+	orgRunnersErr error
+	// jobByID answers job lookups; a missing ID fails the lookup.
+	jobByID map[int64]*githubv63.WorkflowJob
 }
 
 func newFakeWorkflowRunsAPI(fixtures ...onDemandRunFixture) *fakeWorkflowRunsAPI {
@@ -60,6 +66,15 @@ func (a *fakeWorkflowRunsAPI) install(controller *onDemandController) {
 	controller.listWorkflowJobsFn = func(_ context.Context, _ int64, _, _ string, runID int64) ([]*githubv63.WorkflowJob, error) {
 		a.jobListCall[runID]++
 		return a.jobs[runID], nil
+	}
+	controller.listOrgRunnersFn = func(context.Context, int64, string) ([]*githubv63.Runner, error) {
+		return a.orgRunners, a.orgRunnersErr
+	}
+	controller.getWorkflowJobFn = func(_ context.Context, _ int64, _, _ string, jobID int64) (*githubv63.WorkflowJob, error) {
+		if job, ok := a.jobByID[jobID]; ok {
+			return job, nil
+		}
+		return nil, errors.New("not found")
 	}
 }
 
