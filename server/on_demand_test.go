@@ -23,6 +23,7 @@ import (
 func TestOnDemandRepositoryCacheRefreshesWithoutCachingFailures(t *testing.T) {
 	server, _, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	now := time.Date(2026, 10, 7, 4, 0, 0, 0, time.UTC)
 	controller.nowFn = func() time.Time { return now }
 	calls := 0
@@ -61,6 +62,7 @@ func TestOnDemandRepositoryCacheRefreshesWithoutCachingFailures(t *testing.T) {
 func TestOnDemandQuotaDelayPreservesDemandAndWebhooks(t *testing.T) {
 	server, pool, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 	now := time.Date(2026, 10, 7, 4, 0, 0, 0, time.UTC)
 	controller.nowFn = func() time.Time { return now }
@@ -105,6 +107,7 @@ func TestOnDemandQuotaDelayPreservesDemandAndWebhooks(t *testing.T) {
 func TestOnDemandWebhookScalesMatchingPool(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
 		"action":"queued",
@@ -136,6 +139,7 @@ func TestOnDemandWebhookScalesMatchingPool(t *testing.T) {
 func TestOnDemandWebhookScalesPoolWhenJobOnlyRequestsPoolLabel(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
 		"action":"queued",
@@ -154,6 +158,7 @@ func TestOnDemandWebhookScalesPoolWhenJobOnlyRequestsPoolLabel(t *testing.T) {
 func TestOnDemandWebhookStoresWorkflowRunnerNameMetadata(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
 		"action":"queued",
@@ -182,6 +187,7 @@ func TestOnDemandWebhookStoresWorkflowRunnerNameMetadata(t *testing.T) {
 func TestOnDemandWebhookRejectsInvalidSignature(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
 		"action":"queued",
@@ -203,6 +209,7 @@ func TestOnDemandWebhookRejectsInvalidSignature(t *testing.T) {
 func TestOnDemandReconcileRebuildsPoolDemand(t *testing.T) {
 	server, _, poolB := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 	controller.listRepositoriesFn = func(ctx context.Context, installationID int64) ([]*githubv63.Repository, error) {
 		return []*githubv63.Repository{{
@@ -236,6 +243,7 @@ func TestOnDemandReconcileRebuildsPoolDemand(t *testing.T) {
 func TestOnDemandReconcilePreservesWebhookTrackedJobWithinMissingGrace(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
 	now := time.Date(2026, 4, 22, 12, 0, 0, 0, time.UTC)
@@ -278,6 +286,7 @@ func TestOnDemandReconcilePreservesWebhookTrackedJobWithinMissingGrace(t *testin
 func TestOnDemandCompletedWebhookBeatsStaleReconcileResult(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
 	now := time.Date(2026, 4, 22, 12, 0, 0, 0, time.UTC)
@@ -338,6 +347,7 @@ func TestOnDemandCompletedWebhookBeatsStaleReconcileResult(t *testing.T) {
 func TestOnDemandReconcileDropsJobAssignedToAnotherHost(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
 	now := time.Date(2026, 4, 22, 12, 0, 0, 0, time.UTC)
@@ -388,6 +398,7 @@ func TestOnDemandReconcileDropsJobAssignedToAnotherHost(t *testing.T) {
 func TestOnDemandReconcileKeepsJobAssignedToLocalRunner(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
 	poolA.machinesMu.Lock()
@@ -432,6 +443,7 @@ func TestOnDemandReconcileKeepsJobAssignedToLocalRunner(t *testing.T) {
 func TestOnDemandWebhookDropsJobAssignedToAnotherHost(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	stubNoOrgRunners(controller)
 
 	err := controller.processWorkflowJobEvent(&githubv63.WorkflowJobEvent{
 		Action: githubv63.String("queued"),
@@ -498,4 +510,15 @@ func newSignedWebhookRequest(t *testing.T, secret string, payload []byte) *http.
 	request.Header.Set("X-GitHub-Event", "workflow_job")
 	request.Header.Set(githubv63.SHA256SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	return request
+}
+
+// stubNoOrgRunners makes the organization runner list empty and fails job
+// lookups, so older tests make no GitHub call and keep the missing-job grace.
+func stubNoOrgRunners(controller *onDemandController) {
+	controller.listOrgRunnersFn = func(context.Context, int64, string) ([]*githubv63.Runner, error) {
+		return nil, nil
+	}
+	controller.getWorkflowJobFn = func(context.Context, int64, string, string, int64) (*githubv63.WorkflowJob, error) {
+		return nil, errors.New("job lookup is not stubbed")
+	}
 }

@@ -48,16 +48,22 @@ var errBusyRunner = errors.New("runner is busy")
 
 // Pool represents a pool of Firecracker VMs that are used to run GitHub Actions jobs.
 type Pool struct {
-	config                *PoolConfig
-	vmNodeExporterConfig  *VMNodeExporterConfig
-	containerd            *containerd.Client
-	github                *github.Client
-	imageManager          *imageManager
-	capacity              *CapacityManager
-	pendingCreates        atomic.Int32
-	pendingDeletes        atomic.Int32
-	machinesMu            *sync.Mutex
-	machines              map[string]*Machine
+	config               *PoolConfig
+	vmNodeExporterConfig *VMNodeExporterConfig
+	containerd           *containerd.Client
+	github               *github.Client
+	imageManager         *imageManager
+	capacity             *CapacityManager
+	pendingCreates       atomic.Int32
+	pendingDeletes       atomic.Int32
+	machinesMu           *sync.Mutex
+	machines             map[string]*Machine
+	// startingRunners holds the names of runners this host registered with
+	// GitHub whose VM is not yet in machines. Guarded by machinesMu.
+	startingRunners map[string]struct{}
+	// onMachineExit is called when a VM exits on its own, not through scale
+	// down. It is set before Run starts.
+	onMachineExit         func(poolName, runnerName string)
 	installationID        atomic.Int64
 	logger                *zerolog.Logger
 	baseReplicas          atomic.Int32
@@ -603,6 +609,11 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 
 	demandRunner := p.nextDemandRunnerMetadata()
 	runnerName := p.runnerName(demandRunner.Prefix)
+	// GitHub lists the runner as soon as its JIT config exists, before the VM
+	// boots. Mark it as this host's runner until trackMachine records the VM, so
+	// on-demand scaling does not count it as an idle runner of another host.
+	p.markStartingRunner(runnerName)
+	defer p.unmarkStartingRunner(runnerName)
 
 	leaseCtx, leaseCtxCancel, err := p.containerd.WithLease(ctx,
 		leases.WithID(fmt.Sprintf("fireactions/pools/%s/%s", p.config.Name, runnerName)))
@@ -766,6 +777,21 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 	return nil
 }
 
+func (p *Pool) markStartingRunner(name string) {
+	p.machinesMu.Lock()
+	defer p.machinesMu.Unlock()
+	if p.startingRunners == nil {
+		p.startingRunners = make(map[string]struct{})
+	}
+	p.startingRunners[name] = struct{}{}
+}
+
+func (p *Pool) unmarkStartingRunner(name string) {
+	p.machinesMu.Lock()
+	defer p.machinesMu.Unlock()
+	delete(p.startingRunners, name)
+}
+
 func (p *Pool) trackMachine(machine *Machine) {
 	if machine.Organization == "" {
 		machine.Organization = p.config.Runner.Organization
@@ -807,10 +833,17 @@ func (p *Pool) trackMachine(machine *Machine) {
 
 		p.machinesMu.Lock()
 		current, exists := p.machines[machine.Name]
+		exitedOnItsOwn := exists && current == machine && !current.stopping
 		if exists && current == machine {
 			delete(p.machines, machine.Name)
 		}
 		p.machinesMu.Unlock()
+
+		// An ephemeral runner VM exits on its own after its job. Tell on-demand
+		// scaling before the pool loop can replace the VM for the finished job.
+		if exitedOnItsOwn && p.ctx.Err() == nil && p.onMachineExit != nil {
+			p.onMachineExit(p.config.Name, machine.Name)
+		}
 
 		if machine.Reservation != nil {
 			machine.Reservation.Release()
