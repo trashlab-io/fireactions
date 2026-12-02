@@ -183,6 +183,25 @@ pools:
         - register: ecx
           bitmap: "0bxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1xx"
     #
+    # Optional I/O limit for the root drive of each VM in this pool. All VMs on
+    # a host share one disk, so a VM that writes a lot (dependency installs,
+    # image pulls, builds) can delay the disk I/O of the other VMs. Each bucket
+    # holds `size` tokens and fills completely every `refill_time_ms`
+    # milliseconds. `bandwidth` tokens are bytes, `ops` tokens are I/O
+    # requests. `one_time_burst` adds tokens that the VM can use once. Set
+    # `bandwidth`, `ops`, or both. See the Firecracker rate limiter docs.
+    #
+    # Default: no limit
+    #
+    rootfs_rate_limiter:
+      bandwidth:
+        size: 524288000
+        refill_time_ms: 1000
+        one_time_burst: 1073741824
+      ops:
+        size: 20000
+        refill_time_ms: 1000
+    #
     # Firecracker machine configuration.
     #
     # Required: true
