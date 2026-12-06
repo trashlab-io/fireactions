@@ -672,12 +672,7 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 			VcpuCount:  &p.config.Firecracker.MachineConfig.VcpuCount,
 			MemSizeMib: &p.config.Firecracker.MachineConfig.MemSizeMib,
 		},
-		Drives: []models.Drive{{
-			DriveID:      firecracker.String("rootfs"),
-			PathOnHost:   &snapshotMounts[0].Source,
-			IsRootDevice: firecracker.Bool(true),
-			IsReadOnly:   firecracker.Bool(false),
-		}},
+		Drives: []models.Drive{rootFSDrive(snapshotMounts[0].Source, p.config.Firecracker)},
 		NetworkInterfaces: []firecracker.NetworkInterface{{
 			AllowMMDS:        true,
 			CNIConfiguration: &firecracker.CNIConfiguration{NetworkName: "fireactions", IfName: "eth0", ConfDir: "/etc/cni/net.d", BinPath: []string{"/opt/cni/bin"}},
