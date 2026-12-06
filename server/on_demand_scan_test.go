@@ -282,3 +282,42 @@ func TestOnDemandReconcileFailsScanWhenRecentRunListFails(t *testing.T) {
 
 	assert.ErrorContains(t, controller.reconcileOnce(context.Background()), "listing recent workflow runs")
 }
+
+func TestOnDemandReconcileSkipsRunWhoseJobListFails(t *testing.T) {
+	controller, pool := newOnDemandScanTestController(t)
+	api := newFakeWorkflowRunsAPI(
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(1), Status: githubv63.String("queued")},
+		},
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(2), Status: githubv63.String("queued")},
+			Jobs: []*githubv63.WorkflowJob{{
+				ID: githubv63.Int64(21), Status: githubv63.String("queued"), Labels: []string{"fire-1x2"},
+			}},
+		},
+	)
+	api.install(controller)
+	listJobs := controller.listWorkflowJobsFn
+	controller.listWorkflowJobsFn = func(ctx context.Context, id int64, owner, repo string, runID int64) ([]*githubv63.WorkflowJob, error) {
+		if runID == 1 {
+			return nil, errors.New("giving up after 6 attempt(s)")
+		}
+		return listJobs(ctx, id, owner, repo, runID)
+	}
+
+	require.NoError(t, controller.reconcileOnce(context.Background()))
+	assert.Equal(t, 1, pool.GetDesiredReplicas(), "the other run's queued job still creates demand")
+}
+
+func TestOnDemandReconcileStopsScanOnRateLimitFromJobList(t *testing.T) {
+	controller, _ := newOnDemandScanTestController(t)
+	api := newFakeWorkflowRunsAPI(onDemandRunFixture{
+		Run: &githubv63.WorkflowRun{ID: githubv63.Int64(1), Status: githubv63.String("queued")},
+	})
+	api.install(controller)
+	controller.listWorkflowJobsFn = func(context.Context, int64, string, string, int64) ([]*githubv63.WorkflowJob, error) {
+		return nil, &githubv63.RateLimitError{Message: "rate limited"}
+	}
+
+	assert.Error(t, controller.reconcileOnce(context.Background()))
+}

@@ -285,6 +285,15 @@ func (c *onDemandController) reconcile(ctx context.Context) time.Duration {
 	return c.pollInterval
 }
 
+// isGitHubQuotaError reports whether err is a GitHub primary or secondary
+// rate limit. The scan stops on these, so the controller can wait for the
+// quota to reset instead of spending more calls.
+func isGitHubQuotaError(err error) bool {
+	var rateLimit *githubv63.RateLimitError
+	var abuse *githubv63.AbuseRateLimitError
+	return errors.As(err, &rateLimit) || errors.As(err, &abuse)
+}
+
 func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 	scanStartedAt := c.now()
 	reconciledJobs := make(map[int64]*jobDemandEntry)
@@ -333,7 +342,20 @@ func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 
 				jobs, err := c.listWorkflowJobsFn(ctx, installationID, owner, name, run.GetID())
 				if err != nil {
-					return fmt.Errorf("listing workflow jobs for %s/%s run %d: %w", owner, name, run.GetID(), err)
+					if isGitHubQuotaError(err) || ctx.Err() != nil {
+						return fmt.Errorf("listing workflow jobs for %s/%s run %d: %w", owner, name, run.GetID(), err)
+					}
+					// One run whose job list keeps failing must not stop the
+					// whole scan. On 2026-12-04 GitHub failed the job list of
+					// a few runs for about an hour, every scan stopped at
+					// them, and no queued job of any run got a VM. Jobs of the
+					// skipped run that this host already counts stay under
+					// the missing-job lookup.
+					c.logger.Warn().Err(err).Int64("run_id", run.GetID()).
+						Str("repository", owner+"/"+name).
+						Msg("Listing workflow jobs failed; skipping the run in this scan")
+					metricOnDemandSkippedRuns.Inc()
+					continue
 				}
 
 				for _, job := range jobs {
