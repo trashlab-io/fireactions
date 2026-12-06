@@ -118,4 +118,9 @@ var (
 		Namespace: namespace,
 		Help:      "Number of on-demand reconciliation cycles.",
 	}, []string{"result"})
+	metricOnDemandSkippedRuns = promauto.NewCounter(prometheus.CounterOpts{
+		Name:      "on_demand_skipped_runs_total",
+		Namespace: namespace,
+		Help:      "Number of workflow runs a scan skipped because listing their jobs failed.",
+	})
 )

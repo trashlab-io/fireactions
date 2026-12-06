@@ -88,9 +88,11 @@ type onDemandController struct {
 
 	listRepositoriesFn func(context.Context, int64) ([]*githubv63.Repository, error)
 	listWorkflowRunsFn func(context.Context, int64, string, string, string) ([]*githubv63.WorkflowRun, error)
-	listWorkflowJobsFn func(context.Context, int64, string, string, int64) ([]*githubv63.WorkflowJob, error)
-	listOrgRunnersFn   func(context.Context, int64, string) ([]*githubv63.Runner, error)
-	getWorkflowJobFn   func(context.Context, int64, string, string, int64) (*githubv63.WorkflowJob, error)
+	// listRecentWorkflowRunsFn lists the newest runs of a repository without a status filter.
+	listRecentWorkflowRunsFn func(context.Context, int64, string, string) ([]*githubv63.WorkflowRun, error)
+	listWorkflowJobsFn       func(context.Context, int64, string, string, int64) ([]*githubv63.WorkflowJob, error)
+	listOrgRunnersFn         func(context.Context, int64, string) ([]*githubv63.Runner, error)
+	getWorkflowJobFn         func(context.Context, int64, string, string, int64) (*githubv63.WorkflowJob, error)
 }
 
 func newOnDemandController(server *Server) *onDemandController {
@@ -110,6 +112,7 @@ func newOnDemandController(server *Server) *onDemandController {
 	}
 	controller.listRepositoriesFn = controller.listRepositories
 	controller.listWorkflowRunsFn = controller.listWorkflowRuns
+	controller.listRecentWorkflowRunsFn = controller.listRecentWorkflowRuns
 	controller.listWorkflowJobsFn = controller.listWorkflowJobs
 	controller.listOrgRunnersFn = controller.listOrganizationRunners
 	controller.getWorkflowJobFn = controller.getWorkflowJob
@@ -282,6 +285,15 @@ func (c *onDemandController) reconcile(ctx context.Context) time.Duration {
 	return c.pollInterval
 }
 
+// isGitHubQuotaError reports whether err is a GitHub primary or secondary
+// rate limit. The scan stops on these, so the controller can wait for the
+// quota to reset instead of spending more calls.
+func isGitHubQuotaError(err error) bool {
+	var rateLimit *githubv63.RateLimitError
+	var abuse *githubv63.AbuseRateLimitError
+	return errors.As(err, &rateLimit) || errors.As(err, &abuse)
+}
+
 func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 	scanStartedAt := c.now()
 	reconciledJobs := make(map[int64]*jobDemandEntry)
@@ -299,63 +311,92 @@ func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 			owner := repository.GetOwner().GetLogin()
 			name := repository.GetName()
 
+			var runs []*githubv63.WorkflowRun
 			for _, status := range onDemandWorkflowRunStatuses {
-				runs, err := c.listWorkflowRunsFn(ctx, installationID, owner, name, status)
+				statusRuns, err := c.listWorkflowRunsFn(ctx, installationID, owner, name, status)
 				if err != nil {
 					return fmt.Errorf("listing workflow runs for %s/%s status %q: %w", owner, name, status, err)
 				}
+				runs = append(runs, statusRuns...)
+			}
 
-				for _, run := range runs {
-					if _, ok := scannedRuns[run.GetID()]; ok {
-						continue
-					}
-					scannedRuns[run.GetID()] = struct{}{}
+			// The status filter can leave out a run that is not done. Such a
+			// run's jobs created no demand until a spare runner took them,
+			// sometimes after more than an hour. The newest runs, listed
+			// without a filter, catch these runs.
+			recentRuns, err := c.listRecentWorkflowRunsFn(ctx, installationID, owner, name)
+			if err != nil {
+				return fmt.Errorf("listing recent workflow runs for %s/%s: %w", owner, name, err)
+			}
+			for _, run := range recentRuns {
+				if run.GetStatus() != "completed" {
+					runs = append(runs, run)
+				}
+			}
 
-					jobs, err := c.listWorkflowJobsFn(ctx, installationID, owner, name, run.GetID())
-					if err != nil {
+			for _, run := range runs {
+				if _, ok := scannedRuns[run.GetID()]; ok {
+					continue
+				}
+				scannedRuns[run.GetID()] = struct{}{}
+
+				jobs, err := c.listWorkflowJobsFn(ctx, installationID, owner, name, run.GetID())
+				if err != nil {
+					if isGitHubQuotaError(err) || ctx.Err() != nil {
 						return fmt.Errorf("listing workflow jobs for %s/%s run %d: %w", owner, name, run.GetID(), err)
 					}
+					// One run whose job list keeps failing must not stop the
+					// whole scan. On 2026-12-04 GitHub failed the job list of
+					// a few runs for about an hour, every scan stopped at
+					// them, and no queued job of any run got a VM. Jobs of the
+					// skipped run that this host already counts stay under
+					// the missing-job lookup.
+					c.logger.Warn().Err(err).Int64("run_id", run.GetID()).
+						Str("repository", owner+"/"+name).
+						Msg("Listing workflow jobs failed; skipping the run in this scan")
+					metricOnDemandSkippedRuns.Inc()
+					continue
+				}
 
-					for _, job := range jobs {
-						if job == nil || job.GetID() == 0 {
-							continue
-						}
-						if job.GetStatus() != "queued" && job.GetStatus() != "in_progress" {
-							continue
-						}
+				for _, job := range jobs {
+					if job == nil || job.GetID() == 0 {
+						continue
+					}
+					if job.GetStatus() != "queued" && job.GetStatus() != "in_progress" {
+						continue
+					}
 
-						poolName, matchResult := c.matchPool(organization, job.Labels)
-						if matchResult != "matched" {
-							continue
-						}
+					poolName, matchResult := c.matchPool(organization, job.Labels)
+					if matchResult != "matched" {
+						continue
+					}
 
-						entry, ownership := c.demandEntryForJob(organization, owner, name, poolName, job)
-						decision := "keep"
-						if entry == nil {
-							decision = "drop"
-							assignedElsewhere[job.GetID()] = struct{}{}
-						}
+					entry, ownership := c.demandEntryForJob(organization, owner, name, poolName, job)
+					decision := "keep"
+					if entry == nil {
+						decision = "drop"
+						assignedElsewhere[job.GetID()] = struct{}{}
+					}
 
-						c.logger.Info().
-							Int64("run_id", run.GetID()).
-							Str("run_status", run.GetStatus()).
-							Int64("job_id", job.GetID()).
-							Int64("runner_id", job.GetRunnerID()).
-							Str("runner_name", job.GetRunnerName()).
-							Str("repository", owner+"/"+name).
-							Str("organization", organization).
-							Str("pool", poolName).
-							Str("status", job.GetStatus()).
-							Str("runner_ownership", ownership).
-							Str("decision", decision).
-							Str("workflow_name", job.GetWorkflowName()).
-							Str("job_name", job.GetName()).
-							Strs("labels", job.Labels).
-							Msg("Reconciled workflow job demand")
+					c.logger.Info().
+						Int64("run_id", run.GetID()).
+						Str("run_status", run.GetStatus()).
+						Int64("job_id", job.GetID()).
+						Int64("runner_id", job.GetRunnerID()).
+						Str("runner_name", job.GetRunnerName()).
+						Str("repository", owner+"/"+name).
+						Str("organization", organization).
+						Str("pool", poolName).
+						Str("status", job.GetStatus()).
+						Str("runner_ownership", ownership).
+						Str("decision", decision).
+						Str("workflow_name", job.GetWorkflowName()).
+						Str("job_name", job.GetName()).
+						Strs("labels", job.Labels).
+						Msg("Reconciled workflow job demand")
 
-						if entry != nil {
-							reconciledJobs[job.GetID()] = entry
-						}
+					if entry != nil {
+						reconciledJobs[job.GetID()] = entry
 					}
 				}
 			}
@@ -915,6 +956,21 @@ func (c *onDemandController) listWorkflowRuns(ctx context.Context, installationI
 
 		options.Page = response.NextPage
 	}
+}
+
+// onDemandRecentRunsPageSize is the number of newest runs each scan lists
+// without a status filter. One page costs one GitHub call per repository.
+const onDemandRecentRunsPageSize = 100
+
+func (c *onDemandController) listRecentWorkflowRuns(ctx context.Context, installationID int64, owner, repo string) ([]*githubv63.WorkflowRun, error) {
+	client := c.server.github.Installation(installationID)
+	result, _, err := client.Actions.ListRepositoryWorkflowRuns(ctx, owner, repo, &githubv63.ListWorkflowRunsOptions{
+		ListOptions: githubv63.ListOptions{PerPage: onDemandRecentRunsPageSize},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.WorkflowRuns, nil
 }
 
 func (c *onDemandController) listOrganizationRunners(ctx context.Context, installationID int64, organization string) ([]*githubv63.Runner, error) {

@@ -23,6 +23,7 @@ import (
 func TestOnDemandRepositoryCacheRefreshesWithoutCachingFailures(t *testing.T) {
 	server, _, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	now := time.Date(2026, 10, 7, 4, 0, 0, 0, time.UTC)
 	controller.nowFn = func() time.Time { return now }
@@ -62,6 +63,7 @@ func TestOnDemandRepositoryCacheRefreshesWithoutCachingFailures(t *testing.T) {
 func TestOnDemandQuotaDelayPreservesDemandAndWebhooks(t *testing.T) {
 	server, pool, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 	now := time.Date(2026, 10, 7, 4, 0, 0, 0, time.UTC)
@@ -107,6 +109,7 @@ func TestOnDemandQuotaDelayPreservesDemandAndWebhooks(t *testing.T) {
 func TestOnDemandWebhookScalesMatchingPool(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
@@ -139,6 +142,7 @@ func TestOnDemandWebhookScalesMatchingPool(t *testing.T) {
 func TestOnDemandWebhookScalesPoolWhenJobOnlyRequestsPoolLabel(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
@@ -158,6 +162,7 @@ func TestOnDemandWebhookScalesPoolWhenJobOnlyRequestsPoolLabel(t *testing.T) {
 func TestOnDemandWebhookStoresWorkflowRunnerNameMetadata(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
@@ -187,6 +192,7 @@ func TestOnDemandWebhookStoresWorkflowRunnerNameMetadata(t *testing.T) {
 func TestOnDemandWebhookRejectsInvalidSignature(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 
 	payload := []byte(`{
@@ -209,6 +215,7 @@ func TestOnDemandWebhookRejectsInvalidSignature(t *testing.T) {
 func TestOnDemandReconcileRebuildsPoolDemand(t *testing.T) {
 	server, _, poolB := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 	controller.listRepositoriesFn = func(ctx context.Context, installationID int64) ([]*githubv63.Repository, error) {
@@ -243,6 +250,7 @@ func TestOnDemandReconcileRebuildsPoolDemand(t *testing.T) {
 func TestOnDemandReconcilePreservesWebhookTrackedJobWithinMissingGrace(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
@@ -286,6 +294,7 @@ func TestOnDemandReconcilePreservesWebhookTrackedJobWithinMissingGrace(t *testin
 func TestOnDemandCompletedWebhookBeatsStaleReconcileResult(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
@@ -347,6 +356,7 @@ func TestOnDemandCompletedWebhookBeatsStaleReconcileResult(t *testing.T) {
 func TestOnDemandReconcileDropsJobAssignedToAnotherHost(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
@@ -398,6 +408,7 @@ func TestOnDemandReconcileDropsJobAssignedToAnotherHost(t *testing.T) {
 func TestOnDemandReconcileKeepsJobAssignedToLocalRunner(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 	controller.installationIDs["test-org"] = 1
 
@@ -443,6 +454,7 @@ func TestOnDemandReconcileKeepsJobAssignedToLocalRunner(t *testing.T) {
 func TestOnDemandWebhookDropsJobAssignedToAnotherHost(t *testing.T) {
 	server, poolA, _ := newOnDemandTestServer(t)
 	controller := newOnDemandController(server)
+	controller.listRecentWorkflowRunsFn = noRecentWorkflowRuns
 	stubNoOrgRunners(controller)
 
 	err := controller.processWorkflowJobEvent(&githubv63.WorkflowJobEvent{
@@ -521,4 +533,10 @@ func stubNoOrgRunners(controller *onDemandController) {
 	controller.getWorkflowJobFn = func(context.Context, int64, string, string, int64) (*githubv63.WorkflowJob, error) {
 		return nil, errors.New("job lookup is not stubbed")
 	}
+}
+
+// noRecentWorkflowRuns stubs the unfiltered run list for tests that only
+// stub the status-filtered list.
+func noRecentWorkflowRuns(context.Context, int64, string, string) ([]*githubv63.WorkflowRun, error) {
+	return nil, nil
 }
