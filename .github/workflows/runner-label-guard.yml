@@ -1,0 +1,31 @@
+name: Runner label guard
+
+# The trashlab-io org uses the GitHub IP allow list: a job on a runner without a fixed egress IP
+# (GitHub-hosted ubuntu-*, windows-*, macos-*) loses its tokens. Fails when a runs-on can resolve
+# to a label outside .github/runner-labels.json. Copied from trashlab .github/scripts.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: fire-1x2
+    # Public repository: never run a fork's pull request on the self-hosted hosts.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '22'
+      - name: Check runner labels
+        run: |
+          node --test .github/scripts/runner-label-guard.test.mjs
+          node .github/scripts/runner-label-guard.mjs

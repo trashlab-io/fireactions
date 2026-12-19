@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-latest
+    # Fixed egress IP for the trashlab-io GitHub IP allow list (runner-label-guard.mjs).
+    runs-on: fire-2x4
     steps:
     - name: Checkout
       uses: actions/checkout@v4

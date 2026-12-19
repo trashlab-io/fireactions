@@ -6,7 +6,10 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Fixed egress IP for the trashlab-io GitHub IP allow list (runner-label-guard.mjs).
+    runs-on: fire-2x4
+    # Public repository: never run a fork's pull request on the self-hosted hosts.
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
     - name: Checkout
       uses: actions/checkout@v4
