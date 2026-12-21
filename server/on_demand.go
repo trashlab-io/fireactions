@@ -300,6 +300,7 @@ func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 	assignedElsewhere := make(map[int64]struct{})
 	// A run can change status between list calls and appear in two lists.
 	scannedRuns := make(map[int64]struct{})
+	newQueued := make(map[int64]*jobDemandEntry)
 
 	for organization, installationID := range c.installationIDs {
 		repositories, err := c.cachedRepositories(ctx, installationID)
@@ -397,8 +398,18 @@ func (c *onDemandController) reconcileOnce(ctx context.Context) error {
 
 					if entry != nil {
 						reconciledJobs[job.GetID()] = entry
+						if entry.queued {
+							newQueued[job.GetID()] = entry
+						}
 					}
 				}
+				// Start VMs for this run's new queued jobs now, as a queued
+				// webhook would, instead of after the rest of the scan. The
+				// hosts get no webhooks, and a scan lists the jobs of every
+				// open run one call at a time, so it takes about 30 s. The
+				// merge at the end of the scan still settles all demand.
+				c.addQueuedJobs(newQueued)
+				clear(newQueued)
 			}
 		}
 	}
@@ -587,6 +598,41 @@ func (c *onDemandController) upsertJob(jobID int64, entry *jobDemandEntry) {
 	poolDemand := c.poolDemandLocked()
 	c.mu.Unlock()
 
+	c.applyPoolDemand(poolDemand)
+}
+
+// addQueuedJobs adds the queued jobs that a running scan found and that this
+// host does not track yet, and applies the new demand at once. Tracked jobs
+// and jobs that finished within onDemandCompletedJobWindow are left alone.
+func (c *onDemandController) addQueuedJobs(jobs map[int64]*jobDemandEntry) {
+	if len(jobs) == 0 {
+		return
+	}
+	now := c.now()
+
+	c.mu.Lock()
+	c.pruneCompletedJobsLocked(now)
+	added := 0
+	for jobID, entry := range jobs {
+		if _, ok := c.jobs[jobID]; ok {
+			continue
+		}
+		if completedAt, ok := c.completedJobs[jobID]; ok && now.Sub(completedAt) <= onDemandCompletedJobWindow {
+			continue
+		}
+		entryCopy := *entry
+		entryCopy.lastSeenAt = now
+		c.jobs[jobID] = &entryCopy
+		added++
+	}
+	if added == 0 {
+		c.mu.Unlock()
+		return
+	}
+	poolDemand := c.poolDemandLocked()
+	c.mu.Unlock()
+
+	metricOnDemandEarlyJobs.Add(float64(added))
 	c.applyPoolDemand(poolDemand)
 }
 

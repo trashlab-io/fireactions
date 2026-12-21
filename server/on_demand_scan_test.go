@@ -321,3 +321,105 @@ func TestOnDemandReconcileStopsScanOnRateLimitFromJobList(t *testing.T) {
 
 	assert.Error(t, controller.reconcileOnce(context.Background()))
 }
+
+// twoQueuedRunsAPI has two queued runs, each with one queued fire-1x2 job.
+func twoQueuedRunsAPI() *fakeWorkflowRunsAPI {
+	return newFakeWorkflowRunsAPI(
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(1), Status: githubv63.String("queued")},
+			Jobs: []*githubv63.WorkflowJob{{
+				ID: githubv63.Int64(11), Status: githubv63.String("queued"), Labels: []string{"fire-1x2"},
+			}},
+		},
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(2), Status: githubv63.String("queued")},
+			Jobs: []*githubv63.WorkflowJob{{
+				ID: githubv63.Int64(21), Status: githubv63.String("queued"), Labels: []string{"fire-1x2"},
+			}},
+		},
+	)
+}
+
+func TestOnDemandReconcileAppliesQueuedJobDemandBeforeScanEnds(t *testing.T) {
+	controller, pool := newOnDemandScanTestController(t)
+	api := twoQueuedRunsAPI()
+	api.install(controller)
+	listJobs := controller.listWorkflowJobsFn
+	desiredWhenListingRun2 := -1
+	controller.listWorkflowJobsFn = func(ctx context.Context, id int64, owner, repo string, runID int64) ([]*githubv63.WorkflowJob, error) {
+		if runID == 2 {
+			desiredWhenListingRun2 = pool.GetDesiredReplicas()
+		}
+		return listJobs(ctx, id, owner, repo, runID)
+	}
+
+	require.NoError(t, controller.reconcileOnce(context.Background()))
+	assert.Equal(t, 1, desiredWhenListingRun2, "run 1's queued job has a VM target before the scan lists run 2")
+	assert.Equal(t, 2, pool.GetDesiredReplicas())
+	assert.Equal(t, 1, api.jobListCall[1])
+	assert.Equal(t, 1, api.jobListCall[2])
+}
+
+func TestOnDemandReconcileKeepsEarlyDemandWhenScanStopsOnRateLimit(t *testing.T) {
+	controller, pool := newOnDemandScanTestController(t)
+	api := twoQueuedRunsAPI()
+	api.install(controller)
+	listJobs := controller.listWorkflowJobsFn
+	controller.listWorkflowJobsFn = func(ctx context.Context, id int64, owner, repo string, runID int64) ([]*githubv63.WorkflowJob, error) {
+		if runID == 2 {
+			return nil, &githubv63.RateLimitError{Message: "rate limited"}
+		}
+		return listJobs(ctx, id, owner, repo, runID)
+	}
+
+	assert.Error(t, controller.reconcileOnce(context.Background()))
+	assert.Equal(t, 1, pool.GetDesiredReplicas(), "a queued job found before the error keeps its demand, as from a queued webhook")
+}
+
+func TestOnDemandReconcileDoesNotApplyEarlyDemandForRecentlyCompletedJob(t *testing.T) {
+	controller, pool := newOnDemandScanTestController(t)
+	api := twoQueuedRunsAPI()
+	api.install(controller)
+	// A completed webhook arrived for job 11 after GitHub built the job list.
+	controller.removeJob(11)
+	listJobs := controller.listWorkflowJobsFn
+	desiredWhenListingRun2 := -1
+	controller.listWorkflowJobsFn = func(ctx context.Context, id int64, owner, repo string, runID int64) ([]*githubv63.WorkflowJob, error) {
+		if runID == 2 {
+			desiredWhenListingRun2 = pool.GetDesiredReplicas()
+		}
+		return listJobs(ctx, id, owner, repo, runID)
+	}
+
+	require.NoError(t, controller.reconcileOnce(context.Background()))
+	assert.Equal(t, 0, desiredWhenListingRun2)
+	assert.Equal(t, 1, pool.GetDesiredReplicas(), "only job 21 has demand")
+}
+
+func TestOnDemandReconcileAppliesInProgressJobsOnlyAtScanEnd(t *testing.T) {
+	controller, pool := newOnDemandScanTestController(t)
+	api := newFakeWorkflowRunsAPI(
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(1), Status: githubv63.String("in_progress")},
+			Jobs: []*githubv63.WorkflowJob{{
+				ID: githubv63.Int64(11), Status: githubv63.String("in_progress"), Labels: []string{"fire-1x2"},
+				RunnerID: githubv63.Int64(5), RunnerName: githubv63.String("fire-1x2-local"),
+			}},
+		},
+		onDemandRunFixture{
+			Run: &githubv63.WorkflowRun{ID: githubv63.Int64(2), Status: githubv63.String("in_progress")},
+		},
+	)
+	api.install(controller)
+	listJobs := controller.listWorkflowJobsFn
+	desiredWhenListingRun2 := -1
+	controller.listWorkflowJobsFn = func(ctx context.Context, id int64, owner, repo string, runID int64) ([]*githubv63.WorkflowJob, error) {
+		if runID == 2 {
+			desiredWhenListingRun2 = pool.GetDesiredReplicas()
+		}
+		return listJobs(ctx, id, owner, repo, runID)
+	}
+
+	require.NoError(t, controller.reconcileOnce(context.Background()))
+	assert.Equal(t, 0, desiredWhenListingRun2, "running jobs already have a runner")
+}
