@@ -1,0 +1,6 @@
+{
+  "_comment": "Approved runs-on labels: runners with fixed egress IPs in the trashlab-io GitHub IP allow list. fire-* = Fireactions hosts (the AWS aws-* pools serve only trashlab and trashlab-render-blueprints). Checked by .github/scripts/runner-label-guard.mjs, copied from trashlab .github/scripts (see runner-label-guard.md there).",
+  "labels": [
+    "fire-*"
+  ]
+}
