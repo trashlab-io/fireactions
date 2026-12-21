@@ -608,9 +608,23 @@ func (c *onDemandController) addQueuedJobs(jobs map[int64]*jobDemandEntry) {
 	if len(jobs) == 0 {
 		return
 	}
+	added, poolDemand := c.addQueuedJobsLocked(jobs)
+	if added == 0 {
+		return
+	}
+
+	metricOnDemandEarlyJobs.Add(float64(added))
+	c.applyPoolDemand(poolDemand)
+}
+
+// addQueuedJobsLocked takes c.mu, adds the new jobs and returns how many it
+// added and the pool demand to apply after the lock is released.
+func (c *onDemandController) addQueuedJobsLocked(jobs map[int64]*jobDemandEntry) (int, map[string]poolDemandEntry) {
 	now := c.now()
 
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.pruneCompletedJobsLocked(now)
 	added := 0
 	for jobID, entry := range jobs {
@@ -626,14 +640,9 @@ func (c *onDemandController) addQueuedJobs(jobs map[int64]*jobDemandEntry) {
 		added++
 	}
 	if added == 0 {
-		c.mu.Unlock()
-		return
+		return 0, nil
 	}
-	poolDemand := c.poolDemandLocked()
-	c.mu.Unlock()
-
-	metricOnDemandEarlyJobs.Add(float64(added))
-	c.applyPoolDemand(poolDemand)
+	return added, c.poolDemandLocked()
 }
 
 func (c *onDemandController) removeJob(jobID int64) {
