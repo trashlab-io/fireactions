@@ -123,4 +123,9 @@ var (
 		Namespace: namespace,
 		Help:      "Number of workflow runs a scan skipped because listing their jobs failed.",
 	})
+	metricOnDemandEarlyJobs = promauto.NewCounter(prometheus.CounterOpts{
+		Name:      "on_demand_early_jobs_total",
+		Namespace: namespace,
+		Help:      "Number of new queued jobs whose demand a scan applied before the scan finished.",
+	})
 )
