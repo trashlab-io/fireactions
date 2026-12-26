@@ -393,7 +393,7 @@ func TestCapacityManagerFullHostServesPriorityPoolsFirst(t *testing.T) {
 	assert.Positive(t, count(started[12:], "fire-6x12"))
 	assert.Positive(t, count(started[12:], "fire-6x8"))
 
-	// Rollback: without the flag the pools take turns, as before.
+	// Priority off: the pools take turns, as before.
 	started = fullHostStarts(t, false)
 	t.Logf("without priority: %v", started)
 	assert.LessOrEqual(t, count(started[:12], "fire-8x8", "fire-6x14"), 5)
