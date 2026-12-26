@@ -63,6 +63,14 @@ pools:
     binary_path: firecracker
     kernel_image_path: /var/lib/fireactions/vmlinux
     kernel_args: "console=ttyS0 noapic reboot=k panic=1 pci=off nomodules rw"
+    rootfs_rate_limiter:
+      bandwidth:
+        size: 524288000
+        refill_time_ms: 1000
+        one_time_burst: 1073741824
+      ops:
+        size: 20000
+        refill_time_ms: 1000
     machine_config:
       mem_size_mib: 4096
       vcpu_count: 2

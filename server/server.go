@@ -164,6 +164,9 @@ func (s *Server) Run(ctx context.Context) error {
 			return fmt.Errorf("creating pool: %w", err)
 		}
 
+		if s.onDemand != nil {
+			pool.onMachineExit = s.onDemand.handleMachineExit
+		}
 		s.pools[poolConfig.Name] = pool
 		go pool.Run()
 		s.logger.Info().Msgf("Pool %s started", poolConfig.Name)
@@ -273,6 +276,10 @@ func (s *Server) findMachine(id string) (*Machine, error) {
 func (s *Server) ownsRunner(runnerID int64, runnerName string) bool {
 	for _, pool := range s.snapshotPools() {
 		pool.machinesMu.Lock()
+		if _, ok := pool.startingRunners[runnerName]; ok && runnerName != "" {
+			pool.machinesMu.Unlock()
+			return true
+		}
 		for _, machine := range pool.machines {
 			if runnerID != 0 && machine.RunnerID == runnerID {
 				pool.machinesMu.Unlock()

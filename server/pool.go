@@ -49,16 +49,22 @@ var errBusyRunner = errors.New("runner is busy")
 
 // Pool represents a pool of Firecracker VMs that are used to run GitHub Actions jobs.
 type Pool struct {
-	config                *PoolConfig
-	vmNodeExporterConfig  *VMNodeExporterConfig
-	containerd            *containerd.Client
-	github                *github.Client
-	imageManager          *imageManager
-	capacity              *CapacityManager
-	pendingCreates        atomic.Int32
-	pendingDeletes        atomic.Int32
-	machinesMu            *sync.Mutex
-	machines              map[string]*Machine
+	config               *PoolConfig
+	vmNodeExporterConfig *VMNodeExporterConfig
+	containerd           *containerd.Client
+	github               *github.Client
+	imageManager         *imageManager
+	capacity             *CapacityManager
+	pendingCreates       atomic.Int32
+	pendingDeletes       atomic.Int32
+	machinesMu           *sync.Mutex
+	machines             map[string]*Machine
+	// startingRunners holds the names of runners this host registered with
+	// GitHub whose VM is not yet in machines. Guarded by machinesMu.
+	startingRunners map[string]struct{}
+	// onMachineExit is called when a VM exits on its own, not through scale
+	// down. It is set before Run starts.
+	onMachineExit         func(poolName, runnerName string)
 	installationID        atomic.Int64
 	logger                *zerolog.Logger
 	baseReplicas          atomic.Int32
@@ -672,6 +678,11 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 
 	demandRunner := p.nextDemandRunnerMetadata()
 	runnerName := p.runnerName(demandRunner.Prefix)
+	// GitHub lists the runner as soon as its JIT config exists, before the VM
+	// boots. Mark it as this host's runner until trackMachine records the VM, so
+	// on-demand scaling does not count it as an idle runner of another host.
+	p.markStartingRunner(runnerName)
+	defer p.unmarkStartingRunner(runnerName)
 
 	leaseCtx, leaseCtxCancel, err := p.containerd.WithLease(ctx,
 		leases.WithID(fmt.Sprintf("fireactions/pools/%s/%s", p.config.Name, runnerName)))
@@ -730,12 +741,7 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 			VcpuCount:  &p.config.Firecracker.MachineConfig.VcpuCount,
 			MemSizeMib: &p.config.Firecracker.MachineConfig.MemSizeMib,
 		},
-		Drives: []models.Drive{{
-			DriveID:      firecracker.String("rootfs"),
-			PathOnHost:   &snapshotMounts[0].Source,
-			IsRootDevice: firecracker.Bool(true),
-			IsReadOnly:   firecracker.Bool(false),
-		}},
+		Drives: []models.Drive{rootFSDrive(snapshotMounts[0].Source, p.config.Firecracker)},
 		NetworkInterfaces: []firecracker.NetworkInterface{{
 			AllowMMDS:        true,
 			CNIConfiguration: &firecracker.CNIConfiguration{NetworkName: "fireactions", IfName: "eth0", ConfDir: "/etc/cni/net.d", BinPath: []string{"/opt/cni/bin"}},
@@ -796,7 +802,8 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 	vmmCtx, vmmCancel := context.WithCancel(p.ctx)
 	if err := fcMachine.Start(vmmCtx); err != nil {
 		vmmCancel()
-		return fmt.Errorf("firecracker: starting machine: %w", err)
+		return p.discardUnstartedRunner(jitConfig.GetRunner().GetName(), jitConfig.GetRunner().GetID(),
+			fmt.Errorf("firecracker: starting machine: %w", err))
 	}
 
 	processID, err := fcMachine.PID()
@@ -832,6 +839,21 @@ func (p *Pool) createMachine(ctx context.Context, reservation *CapacityReservati
 	p.trackMachine(machine)
 
 	return nil
+}
+
+func (p *Pool) markStartingRunner(name string) {
+	p.machinesMu.Lock()
+	defer p.machinesMu.Unlock()
+	if p.startingRunners == nil {
+		p.startingRunners = make(map[string]struct{})
+	}
+	p.startingRunners[name] = struct{}{}
+}
+
+func (p *Pool) unmarkStartingRunner(name string) {
+	p.machinesMu.Lock()
+	defer p.machinesMu.Unlock()
+	delete(p.startingRunners, name)
 }
 
 func (p *Pool) trackMachine(machine *Machine) {
@@ -875,10 +897,17 @@ func (p *Pool) trackMachine(machine *Machine) {
 
 		p.machinesMu.Lock()
 		current, exists := p.machines[machine.Name]
+		exitedOnItsOwn := exists && current == machine && !current.stopping
 		if exists && current == machine {
 			delete(p.machines, machine.Name)
 		}
 		p.machinesMu.Unlock()
+
+		// An ephemeral runner VM exits on its own after its job. Tell on-demand
+		// scaling before the pool loop can replace the VM for the finished job.
+		if exitedOnItsOwn && p.ctx.Err() == nil && p.onMachineExit != nil {
+			p.onMachineExit(p.config.Name, machine.Name)
+		}
 
 		if machine.Reservation != nil {
 			machine.Reservation.Release()
@@ -1307,6 +1336,22 @@ func growDevmapperThinTable(table string, targetSizeBytes uint64) (string, error
 
 	fields[1] = strconv.FormatUint(targetSectors, 10)
 	return strings.Join(fields, " "), nil
+}
+
+// discardUnstartedRunner removes the GitHub runner registered by generate-jitconfig when its VM fails
+// to start, and returns cause. No VM will ever connect as that runner, so GitHub keeps it as an
+// offline runner for about a day. A host that keeps failing to start VMs (for example with a full
+// disk) then fills the runner group's 10,000 runner limit, and every host's generate-jitconfig call
+// fails with 422 until those runners are deleted.
+func (p *Pool) discardUnstartedRunner(runnerName string, runnerID int64, cause error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), scaleDownRunnerAPITimeout)
+	defer cancel()
+
+	if err := p.removeGitHubRunner(ctx, runnerName, runnerID); err != nil {
+		p.logger.Error().Err(err).Msgf("Failed to delete GitHub runner %s (ID: %d) of a VM that did not start", runnerName, runnerID)
+	}
+
+	return cause
 }
 
 // removeGitHubRunner removes a runner from GitHub Actions.

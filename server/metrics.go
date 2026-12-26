@@ -107,6 +107,12 @@ var (
 		Help:      "Number of active queued or running workflow jobs targeting a pool.",
 	}, []string{"pool", "organization"})
 
+	metricOnDemandJobsCoveredElsewhere = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name:      "on_demand_jobs_covered_elsewhere",
+		Namespace: namespace,
+		Help:      "Number of queued workflow jobs targeting a pool that idle runners of other hosts can take, so this host starts no VM for them.",
+	}, []string{"pool", "organization"})
+
 	metricOnDemandWebhookEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name:      "on_demand_webhook_events_total",
 		Namespace: namespace,
@@ -118,4 +124,14 @@ var (
 		Namespace: namespace,
 		Help:      "Number of on-demand reconciliation cycles.",
 	}, []string{"result"})
+	metricOnDemandSkippedRuns = promauto.NewCounter(prometheus.CounterOpts{
+		Name:      "on_demand_skipped_runs_total",
+		Namespace: namespace,
+		Help:      "Number of workflow runs a scan skipped because listing their jobs failed.",
+	})
+	metricOnDemandEarlyJobs = promauto.NewCounter(prometheus.CounterOpts{
+		Name:      "on_demand_early_jobs_total",
+		Namespace: namespace,
+		Help:      "Number of new queued jobs whose demand a scan applied before the scan finished.",
+	})
 )

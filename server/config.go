@@ -64,14 +64,15 @@ type RunnerConfig struct {
 }
 
 type FirecrackerConfig struct {
-	BinaryPath        string                   `yaml:"binary_path" `
-	KernelImagePath   string                   `yaml:"kernel_image_path"`
-	KernelArgs        string                   `yaml:"kernel_args"`
-	RootFSInitialSize string                   `yaml:"rootfs_initial_size"`
-	RootFSMaxSize     string                   `yaml:"rootfs_max_size"`
-	CPUConfig         FirecrackerCPUConfig     `yaml:"cpu_config"`
-	MachineConfig     FirecrackerMachineConfig `yaml:"machine_config"`
-	Metadata          map[string]interface{}   `yaml:"metadata"`
+	BinaryPath        string                        `yaml:"binary_path" `
+	KernelImagePath   string                        `yaml:"kernel_image_path"`
+	KernelArgs        string                        `yaml:"kernel_args"`
+	RootFSInitialSize string                        `yaml:"rootfs_initial_size"`
+	RootFSMaxSize     string                        `yaml:"rootfs_max_size"`
+	RootFSRateLimiter *FirecrackerRateLimiterConfig `yaml:"rootfs_rate_limiter"`
+	CPUConfig         FirecrackerCPUConfig          `yaml:"cpu_config"`
+	MachineConfig     FirecrackerMachineConfig      `yaml:"machine_config"`
+	Metadata          map[string]interface{}        `yaml:"metadata"`
 }
 
 type FirecrackerCPUConfig map[string]interface{}
@@ -181,6 +182,12 @@ func (c *Config) Validate() error {
 
 		if pool.Firecracker.MachineConfig.VcpuCount < 1 {
 			return fmt.Errorf("pool %q vcpu_count must be at least 1", pool.Name)
+		}
+
+		if pool.Firecracker.RootFSRateLimiter != nil {
+			if err := pool.Firecracker.RootFSRateLimiter.validate(); err != nil {
+				return fmt.Errorf("pool %q rootfs_rate_limiter: %w", pool.Name, err)
+			}
 		}
 
 		if len(pool.Firecracker.CPUConfig) > 0 {
