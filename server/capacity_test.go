@@ -317,3 +317,84 @@ func TestCapacityManagerPriorityPoolsWaitInOrderAmongThemselves(t *testing.T) {
 	manager.SetPoolPriority("deploy-a", false)
 	assert.Empty(t, manager.priorityPools)
 }
+
+// fullHostStarts fills a 108 GiB host with twelve-GiB VMs, queues demand from
+// ordinary and merge queue pools, then ends the VMs one at a time. The ordinary
+// pools always ask first. It returns the pool of each VM in start order.
+func fullHostStarts(t *testing.T, priority bool) []string {
+	t.Helper()
+	manager, clock := newFairCapacityManager(108*1024, 108)
+	manager.SetPoolPriority("fire-8x8", priority)
+	manager.SetPoolPriority("fire-6x14", priority)
+
+	running, _ := manager.ReserveFor("fire-6x12", 9, 12*1024, 6)
+	require.Len(t, running, 9)
+
+	type demand struct {
+		pool      string
+		count     int
+		mem, vcpu int64
+	}
+	// The ordinary pools have waited longer and want more than the host holds.
+	waiting := []*demand{
+		{"fire-6x12", 20, 12 * 1024, 6},
+		{"fire-6x8", 30, 8 * 1024, 6},
+		{"fire-8x8", 8, 8 * 1024, 8},
+		{"fire-6x14", 1, 14 * 1024, 6},
+	}
+	var started []string
+	ask := func() {
+		for _, d := range waiting {
+			if d.count == 0 {
+				manager.Forget(d.pool)
+				continue
+			}
+			clock.Advance(time.Second)
+			got, _ := manager.ReserveFor(d.pool, d.count, d.mem, d.vcpu)
+			for _, reservation := range got {
+				running = append(running, reservation)
+				started = append(started, d.pool)
+			}
+			d.count -= len(got)
+		}
+		require.LessOrEqual(t, manager.Snapshot().MemoryReservedMib, int64(108*1024))
+	}
+
+	ask()
+	require.Empty(t, started, "a full host must not start a VM")
+	for i := 0; i < 24; i++ {
+		running[i].Release()
+		// Every pool asks more than once between two VM exits.
+		ask()
+		ask()
+	}
+	return started
+}
+
+func TestCapacityManagerFullHostServesPriorityPoolsFirst(t *testing.T) {
+	count := func(starts []string, pools ...string) int {
+		n := 0
+		for _, pool := range starts {
+			for _, want := range pools {
+				if pool == want {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	started := fullHostStarts(t, true)
+	t.Logf("with priority: %v", started)
+	require.GreaterOrEqual(t, len(started), 20)
+	assert.Equal(t, 9, count(started[:12], "fire-8x8", "fire-6x14"),
+		"all nine merge queue VMs start first; ordinary pools only use the memory left over")
+	// Ordinary pools are served again once the merge queue has its VMs.
+	assert.Positive(t, count(started[12:], "fire-6x12"))
+	assert.Positive(t, count(started[12:], "fire-6x8"))
+
+	// Rollback: without the flag the pools take turns, as before.
+	started = fullHostStarts(t, false)
+	t.Logf("without priority: %v", started)
+	assert.LessOrEqual(t, count(started[:12], "fire-8x8", "fire-6x14"), 5)
+}
