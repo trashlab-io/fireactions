@@ -7,7 +7,6 @@ import (
 
 	"github.com/containerd/containerd"
 	"github.com/containerd/errdefs"
-	"github.com/containerd/nerdctl/pkg/imgutil/dockerconfigresolver"
 	"github.com/distribution/reference"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/singleflight"
@@ -84,9 +83,9 @@ func (im *imageManager) pullImage(ctx context.Context, ref string, isAlways bool
 		}
 
 		refDomain := reference.Domain(dockerRef)
-		resolver, err := dockerconfigresolver.New(ctx, refDomain)
+		resolver, err := newRegistryResolver(ctx, refDomain)
 		if err != nil {
-			return nil, fmt.Errorf("creating docker config resolver: %w", err)
+			return nil, fmt.Errorf("creating registry resolver: %w", err)
 		}
 
 		image, err := im.containerd.Pull(ctx, ref,
