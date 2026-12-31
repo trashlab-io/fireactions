@@ -38,7 +38,8 @@ func TestPoolScaleUpHonorsSharedCapacity(t *testing.T) {
 			runtimes = append(runtimes, runtime)
 			runtimesMu.Unlock()
 
-			name := prefix + "-" + time.Now().Format("150405.000000")
+			// The pool stores machines by name, so two machines must never share one.
+			name := fmt.Sprintf("%s-%d", prefix, created.Add(1))
 			machine := &Machine{
 				Name:        name,
 				Pool:        pool.config.Name,
@@ -51,7 +52,6 @@ func TestPoolScaleUpHonorsSharedCapacity(t *testing.T) {
 			}
 
 			pool.trackMachine(machine)
-			created.Add(1)
 			return nil
 		}
 	}
